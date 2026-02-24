@@ -1,0 +1,11 @@
+[Unit]
+Description=Disable TAS2781 power saving for speaker audio
+After=sound.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tas2781-fix
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

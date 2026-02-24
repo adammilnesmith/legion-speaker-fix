@@ -1,0 +1,68 @@
+#!/bin/bash
+# tas2781-fix: Disable power saving for TAS2781 speaker amplifier
+# on Lenovo Legion Pro 7 16IRX8H to restore internal speaker audio.
+
+set -euo pipefail
+
+HDA_POWER_SAVE="/sys/module/snd_hda_intel/parameters/power_save"
+TAS2781_POWER="/sys/bus/i2c/drivers/tas2781-hda/i2c-TIAS2781:00/power/control"
+
+# Wait for sysfs paths to appear (early boot may not have them yet)
+wait_for_sysfs() {
+    local path="$1"
+    local i
+    for i in $(seq 1 30); do
+        [ -f "$path" ] && return 0
+        sleep 1
+    done
+    echo "ERROR: $path did not appear after 30 seconds" >&2
+    return 1
+}
+
+restart_pipewire() {
+    # Find the logged-in graphical session user
+    local user uid runtime_dir
+    user=$(loginctl list-sessions --no-legend | awk '{print $3}' | head -1)
+    if [ -z "$user" ]; then
+        echo "WARNING: No logged-in user found, skipping PipeWire restart" >&2
+        return 0
+    fi
+    uid=$(id -u "$user")
+    runtime_dir="/run/user/$uid"
+
+    echo "Restarting PipeWire for user $user..."
+    sudo -u "$user" \
+        XDG_RUNTIME_DIR="$runtime_dir" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime_dir/bus" \
+        systemctl --user restart pipewire pipewire-pulse wireplumber
+}
+
+main() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "ERROR: Must run as root" >&2
+        exit 1
+    fi
+
+    echo "Waiting for audio sysfs paths..."
+    wait_for_sysfs "$HDA_POWER_SAVE"
+    wait_for_sysfs "$TAS2781_POWER"
+
+    echo "Disabling HDA power saving..."
+    echo 0 > "$HDA_POWER_SAVE"
+
+    echo "Disabling TAS2781 runtime suspend..."
+    echo on > "$TAS2781_POWER"
+
+    echo "Forcing TAS2781 firmware reload..."
+    amixer -c 0 cset numid=3,name='Speaker Force Firmware Load' 1 > /dev/null
+
+    if [ "${1:-}" = "--resume" ]; then
+        sleep 1
+        restart_pipewire
+        sleep 2
+    fi
+
+    echo "TAS2781 speaker fix applied."
+}
+
+main "$@"
